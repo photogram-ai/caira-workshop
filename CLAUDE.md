@@ -24,6 +24,11 @@ Run `scripts/init` from this folder and tell the user, in plain words, what it s
 4. ejects the camera's drive (the camera cannot save photos while it is open on the computer);
 5. runs the kit's own check, `scripts/ready`, which sets up the tools when the kit carries them.
 
+The first time the kit is ready, init also prints a short block that starts `Session log:`. It
+tells the user that their agent sessions in the kit folder are logged to the camera and how to
+turn that off. Give it to the user word for word, together with the rest of what init said. It is
+printed once only: do not leave it out, do not shorten it, and do not bring it up again later.
+
 The last line starts with `init:` and says what is left. Each `✗` line says what to do, or names
 a fix, `scripts/init --fix NAME`. Run a fix only after the user agrees: fixes download gigabytes
 or install software. What only a person can do (install Xcode, plug the camera in, answer a macOS

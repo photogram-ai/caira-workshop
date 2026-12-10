@@ -2,7 +2,8 @@
 
 The guide to this repository is `CLAUDE.md`, and all of it applies to you. Read it now: it is
 short. In brief: when the user says "init", run `scripts/init`, tell them what it says, and when
-it is done tell them to start their agent in `~/caira-devkit`. Do nothing else from this folder.
+it is done tell them to start their agent in `~/caira-devkit`. When it prints a block that starts
+`Session log:`, pass that block on word for word. Do nothing else from this folder.
 
 `scripts/init` reads the camera's drive (`/Volumes/...`) and writes outside this folder
 (`~/caira-devkit`, `~/caira-release`, `~/caira-toolchain`), and the kit's check reaches the camera

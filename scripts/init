@@ -4,7 +4,8 @@
 # The kit (the camera's code, the app's packages, the tools and the full guide) travels on the
 # camera: plug the camera in and its drive holds a folder "caira-devkit". This checks the
 # computer, unpacks the kit into ~/caira-devkit, puts the camera login that came with the kit
-# inside that folder (nowhere else), ejects the drive and runs the kit's own check.
+# inside that folder (nowhere else), ejects the drive and runs the kit's own check. The first time
+# the kit is ready it also prints the kit's session-log notice, once.
 #
 #   scripts/init              check this computer; with a camera plugged in, unpack its kit
 #   scripts/init --check      check this computer only (what to run at home before an event)
@@ -38,7 +39,7 @@ while [ $# -gt 0 ]; do
                    ""|-*) echo "init: --fix needs the name of a fix (the checklist prints them)" >&2; exit 2 ;;
                esac
                fix_only="$2"; shift ;;
-        -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "init: unknown option '$1' (scripts/init --help)" >&2; exit 2 ;;
     esac
     shift
@@ -265,6 +266,13 @@ if [ ! -x "$dest/scripts/ready" ]; then
     printf ' %s✓ This computer is ready.%s Plug in the camera and run scripts/init again.\n' "$G$B" "$N"
     echo "init: this computer is ready${warned:+ (notes:$warned)}; no kit yet: plug the camera in by USB, wait for its drive, and run scripts/init again."
     exit 0
+fi
+# The kit keeps a log of the agent's sessions on the camera, for the people who make the kit. Its
+# notice is shown here and nowhere else: the kit prints it the first time it is asked, turns the
+# log on, and prints nothing when asked again. A kit that never got here keeps no log.
+if [ -x "$dest/scripts/session-log" ]; then
+    notice="$(cd "$dest" && scripts/session-log notice 2>/dev/null)"
+    [ -z "$notice" ] || printf '%s\n\n' "$notice"
 fi
 go="open your AI agent in $(short "$dest") and work from there (in a terminal: cd $(short "$dest") && claude)"
 if [ "$kit_rc" = 0 ]; then
