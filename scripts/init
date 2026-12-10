@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# init - get the Caira developer kit onto this computer, at the Caira workshop only: the kit comes on
+# the cameras prepared for the workshop, and a camera bought from us does not carry it.
+# The kit (the camera's code, the app's packages, the tools and the full guide) travels on the
+# camera: plug the camera in and its drive holds a folder "caira-devkit". This checks the
+# computer, unpacks the kit into ~/caira-devkit, puts the camera login that came with the kit
+# inside that folder (nowhere else), ejects the drive and runs the kit's own check.
+#
+#   scripts/init              check this computer; with a camera plugged in, unpack its kit
+#   scripts/init --check      check this computer only (what to run at home before an event)
+#   scripts/init --yes        as init, and run every fix that needs no person, without asking
+#   scripts/init --no-fix     as init, never ask (what an agent gets when it runs this)
+#   scripts/init --fix NAME   run one fix by the name the check prints, then check again
+#   scripts/init --kit DIR    take the kit from the folder DIR (a copy on a stick) instead of a camera
+#
+# The kit goes to ~/caira-devkit (CAIRA_DEVKIT=DIR puts it elsewhere); the compilers' archives, when
+# the kit carries them, to ~/caira-release. The last line always starts with "init:" and says what
+# is left. Exit 0 when nothing is left to fix, 1 otherwise.
+
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; root="$(cd "$here/.." && pwd)"
+ready_self=scripts/init
+. "$root/scripts/lib/ready_lib.sh"
+dest="${CAIRA_DEVKIT:-$HOME/caira-devkit}"
+release="$HOME/caira-release"
+
+mode=ask; fix_only=""; check_only=0; kit_arg=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -y|--yes) mode=yes ;;
+        --no-fix) mode=none ;;
+        --check) check_only=1 ;;
+        --kit) [ -n "${2:-}" ] || { echo "init: --kit needs a folder" >&2; exit 2; }; kit_arg="$2"; shift ;;
+        --fix) case "${2:-}" in
+                   ""|-*) echo "init: --fix needs the name of a fix (the checklist prints them)" >&2; exit 2 ;;
+               esac
+               fix_only="$2"; shift ;;
+        -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "init: unknown option '$1' (scripts/init --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+ready_setup_looks
+
+# ---------------------------------------------------------------- helpers
+sha256_check() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$@"; else shasum -a 256 -c "$@"; fi; }
+kit_value() { sed -n "s/^$2=//p" "$1/KIT" 2>/dev/null | head -n 1 | tr -d '\r'; }
+short() { case "$1" in "$HOME"/*) echo "~/${1#"$HOME"/}" ;; *) echo "$1" ;; esac; }
+
+# the mounted drives that could be a camera's, one per line
+drives() {
+    local d
+    for d in /Volumes/* "/media/${USER:-}"/* "/run/media/${USER:-}"/*; do [ -d "$d" ] && echo "$d"; done
+}
+# prints the kit folder: --kit DIR, else the first mounted drive that holds caira-devkit/KIT
+find_kit() {
+    if [ -n "$kit_arg" ]; then [ -f "$kit_arg/KIT" ] && (cd "$kit_arg" && pwd); return; fi
+    local d
+    drives | while IFS= read -r d; do
+        if [ -f "$d/caira-devkit/KIT" ]; then echo "$d/caira-devkit"; break; fi
+    done
+}
+# a camera's drive that is mounted but carries no kit (its name starts with Caira)
+bare_camera_drive() {
+    local d
+    drives | while IFS= read -r d; do
+        case "$(basename "$d")" in Caira*) [ -f "$d/caira-devkit/KIT" ] || { echo "$d"; break; } ;; esac
+    done
+}
+unpacked_tag() { git -C "$dest" describe --tags --match 'fw-v*' --abbrev=0 2>/dev/null; }
+
+# ---------------------------------------------------------------- checks
+check_agent() {
+    checking "AI agent"
+    local have; have="$(agents_installed)"
+    if [ -n "$have" ]; then ok "$have installed"; return 0; fi
+    bad "no AI agent found: install Claude Code (claude.ai/download) or Codex (brew install --cask codex)"
+    return 1
+}
+
+kit=""; kit_fw=""; kit_state=none      # none | found | unpacked (already here, no drive)
+check_kit() {
+    checking "the kit"
+    kit="$(find_kit)"
+    if [ -n "$kit_arg" ] && [ -z "$kit" ]; then bad "$kit_arg is not a kit folder (it has no KIT file)"; return 1; fi
+    if [ -z "$kit" ]; then
+        local bare; bare="$(bare_camera_drive)"
+        if [ -e "$dest/scripts/ready" ]; then
+            kit_state=unpacked; ok "the kit is already here, in $(short "$dest") ($(unpacked_tag))"; return 0
+        fi
+        if [ -n "$bare" ]; then
+            bad "a camera's drive is here ($bare) but it carries no kit"
+            hint "this works only with a camera prepared for the Caira workshop; a camera you bought will not work with it. At the workshop: ask the organiser"; return 1
+        fi
+        skipped "no camera drive with a kit: plug the camera in by USB, wait for its drive to appear, then run scripts/init again"
+        return 0
+    fi
+    kit_fw="$(kit_value "$kit" firmware)"
+    if [ "$(kit_value "$kit" format)" != 1 ] || [ -z "$kit_fw" ] || [ ! -f "$kit/$(kit_value "$kit" bundle)" ]; then
+        bad "the kit in $kit is not one this script understands (update this repository: git pull)"; return 1
+    fi
+    kit_state=found; ok "kit found in $kit (firmware $kit_fw)"; return 0
+}
+
+# ---------------------------------------------------------------- unpacking
+# Copies the kit off the drive once, checks the copy, and only then touches ~/caira-devkit.
+stage=""
+unpack() {
+    local bundle branch tag origin have
+    bundle="$(kit_value "$kit" bundle)"; branch="$(kit_value "$kit" branch)"; tag="$(kit_value "$kit" tag)"
+    origin="$(kit_value "$kit" origin)"; [ -n "$branch" ] || branch=main
+
+    if [ -e "$dest" ]; then
+        have="$(unpacked_tag)"
+        if [ ! -d "$dest/.git" ] || [ -z "$have" ]; then
+            bad "$(short "$dest") exists and is not a kit: move it away, or put the kit elsewhere with CAIRA_DEVKIT=folder"; return 1
+        fi
+        if [ "$have" != "$tag" ]; then
+            bad "$(short "$dest") holds the kit for ${have#fw-v}, and this camera's kit is for $kit_fw"
+            hint "your work may be in there: move that folder away (or set CAIRA_DEVKIT=another folder), then run scripts/init again"; return 1
+        fi
+    fi
+
+    checking "copying the kit off the drive"
+    mkdir -p "$release" || { bad "cannot create $(short "$release")"; return 1; }
+    stage="$release/.kit-staging"
+    rm -rf "$stage"
+    if ! cp -R "$kit" "$stage" 2>/dev/null; then bad "could not copy the kit from $kit"; rm -rf "$stage"; return 1; fi
+    find "$stage" \( -name '._*' -o -name .DS_Store \) -type f -exec rm -f {} + 2>/dev/null
+    if ! (cd "$stage" && sha256_check SHA256SUMS >/dev/null 2>&1); then
+        bad "the kit did not copy cleanly (its checksums do not match)"
+        hint "unplug the camera, plug it in again and run scripts/init; if it happens twice, ask your organiser"
+        rm -rf "$stage"; return 1
+    fi
+    ok "kit copied and checked"
+
+    checking "unpacking"
+    if [ -d "$dest/.git" ]; then
+        ok "the kit is already unpacked in $(short "$dest") (left as it is)"
+    else
+        if ! git clone -q -b "$branch" "$stage/$bundle" "$dest" 2>/dev/null; then
+            bad "could not unpack the kit into $(short "$dest")"; rm -rf "$stage"; return 1
+        fi
+        git -C "$dest" remote remove origin 2>/dev/null
+        [ -z "$origin" ] || git -C "$dest" remote add origin "$origin"
+        ok "kit unpacked in $(short "$dest")"
+    fi
+
+    if [ -f "$stage/login/key" ]; then
+        checking "camera login"
+        mkdir -p "$dest/.camera-login" && chmod 700 "$dest/.camera-login" \
+            && cp "$stage/login/key" "$dest/.camera-login/key" && chmod 600 "$dest/.camera-login/key" \
+            || { bad "could not put the camera login in $(short "$dest")/.camera-login"; rm -rf "$stage"; return 1; }
+        if [ -f "$stage/login/known_hosts" ]; then
+            cp "$stage/login/known_hosts" "$dest/.camera-login/known_hosts" && chmod 600 "$dest/.camera-login/known_hosts"
+        fi
+        ok "camera login in place, inside the kit folder only"
+    fi
+
+    have_archives=0
+    if [ -d "$stage/archives" ]; then
+        local f n=0
+        for f in "$stage/archives"/*; do
+            [ -f "$f" ] || continue
+            mv -f "$f" "$release/" && n=$((n + 1))
+        done
+        [ "$n" -gt 0 ] && { have_archives=1; ok "compilers and system files copied ($n files, in $(short "$release"))"; }
+    fi
+    rm -rf "$stage"; stage=""
+    return 0
+}
+
+# The camera cannot save photos while its drive is open on this computer.
+eject_drive() {
+    [ -z "$kit_arg" ] || return 0
+    local vol; vol="$(dirname "$kit")"
+    checking "ejecting the camera's drive"
+    if is_mac; then
+        if diskutil eject "$vol" >/dev/null 2>&1; then ok "camera's drive ejected (the camera needs it back to save photos)"; return 0; fi
+    elif command -v udisksctl >/dev/null 2>&1; then
+        local dev; dev="$(df -P "$vol" 2>/dev/null | awk 'NR == 2 { print $1 }')"
+        if [ -n "$dev" ] && udisksctl unmount -b "$dev" >/dev/null 2>&1; then ok "camera's drive unmounted"; return 0; fi
+    fi
+    warn "could not eject the camera's drive ($vol)"
+    hint "eject it yourself (Finder, or: diskutil eject \"$vol\"): the camera cannot save photos until then"
+    return 2
+}
+
+# ---------------------------------------------------------------- one fix by name
+if [ -n "$fix_only" ]; then
+    case "$fix_only" in
+        clt|xcode|simulator) ;;
+        *) echo "init: no fix called '$fix_only'" >&2; exit 2 ;;
+    esac
+    "fix_$fix_only"; fr=$?
+    [ "$fr" = 3 ] && exit 0
+    [ "$fr" = 0 ] || { echo "init: the fix '$fix_only' did not finish (see above)"; exit 1; }
+    mode=none; echo
+fi
+
+# ---------------------------------------------------------------- the checklist
+ready_header "getting this computer ready for the camera"
+
+section "This computer"
+run system; run devtools; run disk
+
+if is_mac; then
+    section "App tools"
+    run xcode && run simulator
+fi
+
+section "AI agent"
+run agent
+
+kit_rc=0; ready_line=""; unpacked_now=0
+if [ "$check_only" = 1 ]; then
+    :
+else
+    section "The kit"
+    if run kit && [ "$kit_state" = found ]; then
+        if unpack; then
+            unpacked_now=1
+            eject_drive || warned="$warned eject"
+        else
+            failed="$failed unpack"
+        fi
+    fi
+fi
+
+# the kit's own check takes over from here: the tools, the app, the camera, the login
+if [ -x "$dest/scripts/ready" ] && { [ "$unpacked_now" = 1 ] || [ "$kit_state" = unpacked ]; } && [ -z "$failed" ]; then
+    section "The kit's own check ($(short "$dest")/scripts/ready)"
+    out="$(mktemp "${TMPDIR:-/tmp}/caira-init.XXXXXX")"
+    # with the compilers on board nothing needs the internet: set the tools up now (a few minutes)
+    if [ "${have_archives:-0}" = 1 ] && [ ! -x "${CAIRA_TOOLCHAIN:-$HOME/caira-toolchain}/llvm/bin/clang" ]; then
+        (cd "$dest" && scripts/ready --fix setup) 2>&1 | tee "$out"
+    else
+        case "$mode" in
+            yes) (cd "$dest" && scripts/ready --yes) 2>&1 | tee "$out" ;;
+            *)   (cd "$dest" && scripts/ready --no-fix) 2>&1 | tee "$out" ;;
+        esac
+    fi
+    ready_line="$(grep '^ready:' "$out" | tail -n 1)"
+    rm -f "$out"
+    case "$ready_line" in "ready: everything is set up"*|"ready: set up, except"*) ;; *) kit_rc=1 ;; esac
+fi
+
+# ---------------------------------------------------------------- what is left
+echo
+nf=0; for x in $failed; do nf=$((nf + 1)); done
+if [ "$nf" -gt 0 ]; then
+    printf ' %s%d to fix.%s Run scripts/init in a terminal to be offered each fix.\n' "$R$B" "$nf" "$N"
+    echo "init: $nf to fix (${failed# }); each ✗ above says what to do, or names its scripts/init --fix."
+    exit 1
+fi
+if [ "$check_only" = 1 ]; then
+    printf ' %s✓ This computer is ready.%s The kit comes with the workshop camera.\n' "$G$B" "$N"
+    echo "init: this computer is ready${warned:+ (notes:$warned)}; the kit comes with the workshop camera: at the workshop, plug it in and run scripts/init."
+    exit 0
+fi
+if [ ! -x "$dest/scripts/ready" ]; then
+    printf ' %s✓ This computer is ready.%s Plug in the camera and run scripts/init again.\n' "$G$B" "$N"
+    echo "init: this computer is ready${warned:+ (notes:$warned)}; no kit yet: plug the camera in by USB, wait for its drive, and run scripts/init again."
+    exit 0
+fi
+go="open your AI agent in $(short "$dest") and work from there (in a terminal: cd $(short "$dest") && claude)"
+if [ "$kit_rc" = 0 ]; then
+    printf ' %s✓ The kit is ready in %s.%s\n' "$G$B" "$(short "$dest")" "$N"
+    echo "init: done${warned:+ (notes:$warned)}: the kit is in $(short "$dest"); $go."
+    exit 0
+fi
+printf ' %sThe kit is in %s; its own check has things left.%s\n' "$Y$B" "$(short "$dest")" "$N"
+echo "init: the kit is in $(short "$dest"), with things left (${ready_line:-its check did not finish}); $go, and it goes on from there."
+exit 1
