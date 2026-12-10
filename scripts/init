@@ -235,8 +235,10 @@ fi
 if [ -x "$dest/scripts/ready" ] && { [ "$unpacked_now" = 1 ] || [ "$kit_state" = unpacked ]; } && [ -z "$failed" ]; then
     section "The kit's own check ($(short "$dest")/scripts/ready)"
     out="$(mktemp "${TMPDIR:-/tmp}/caira-init.XXXXXX")"
-    # with the compilers on board nothing needs the internet: set the tools up now (a few minutes)
-    if [ "${have_archives:-0}" = 1 ] && [ ! -x "${CAIRA_TOOLCHAIN:-$HOME/caira-toolchain}/llvm/bin/clang" ]; then
+    # with the compilers on board nothing needs the internet: finish the set-up now (a few minutes),
+    # the camera's libraries and helper included (the camera is plugged in), so the kit's check ends
+    # with nothing left for the user to fix here. Each step is skipped when it is already done.
+    if [ "${have_archives:-0}" = 1 ]; then
         (cd "$dest" && scripts/ready --fix setup) 2>&1 | tee "$out"
     else
         case "$mode" in
@@ -274,12 +276,27 @@ if [ -x "$dest/scripts/session-log" ]; then
     notice="$(cd "$dest" && scripts/session-log notice 2>/dev/null)"
     [ -z "$notice" ] || printf '%s\n\n' "$notice"
 fi
-go="open your AI agent in $(short "$dest") and work from there (in a terminal: cd $(short "$dest") && claude)"
+# The last thing init says: start a new agent session in the kit folder. Said plainly, on its own,
+# so an agent passes it on as the next step (the work does not go on in this folder's session).
+k="$(short "$dest")"
+next_step() {
+    echo
+    printf ' %sNext: start a new Claude Code session in the kit folder, %s%s\n' "$B" "$k" "$N"
+    echo "   in a terminal:      cd $k && claude"
+    echo "   in the Claude app:  start a new Claude Code session and choose the folder $k"
+    echo "   (with Codex: cd $k && codex)"
+    echo "   The kit's guide, its permissions and the camera safety guard load only in a session started"
+    echo "   in that folder. This session's work is done."
+    echo
+}
+go="Next: start a new Claude Code session in $k (in a terminal: cd $k && claude; in the Claude app: a new Claude Code session in the folder $k)"
 if [ "$kit_rc" = 0 ]; then
-    printf ' %s✓ The kit is ready in %s.%s\n' "$G$B" "$(short "$dest")" "$N"
-    echo "init: done${warned:+ (notes:$warned)}: the kit is in $(short "$dest"); $go."
+    printf ' %s✓ The kit is ready in %s.%s\n' "$G$B" "$k" "$N"
+    next_step
+    echo "init: done${warned:+ (notes:$warned)}: the kit is in $k. $go."
     exit 0
 fi
-printf ' %sThe kit is in %s; its own check has things left.%s\n' "$Y$B" "$(short "$dest")" "$N"
-echo "init: the kit is in $(short "$dest"), with things left (${ready_line:-its check did not finish}); $go, and it goes on from there."
+printf ' %sThe kit is in %s; its own check has things left (the ✗ lines above). The new session takes you through them.%s\n' "$Y$B" "$k" "$N"
+next_step
+echo "init: the kit is in $k, with things left (${ready_line:-its check did not finish}). $go; it takes you through what is left."
 exit 1

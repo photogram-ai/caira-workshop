@@ -22,7 +22,8 @@ Run `scripts/init` from this folder and tell the user, in plain words, what it s
 3. unpacks it into `~/caira-devkit`, and puts the camera login that came with the kit inside
    that folder (`.camera-login/`), nowhere else;
 4. ejects the camera's drive (the camera cannot save photos while it is open on the computer);
-5. runs the kit's own check, `scripts/ready`, which sets up the tools when the kit carries them.
+5. sets up the tools from the compilers the kit carries (a few minutes, the camera's libraries
+   included) and runs the kit's own check, `scripts/ready`.
 
 The first time the kit is ready, init also prints a short block that starts `Session log:`. It
 tells the user that their agent sessions in the kit folder are logged to the camera and how to
@@ -52,9 +53,13 @@ When something is wrong, say exactly what `scripts/init` printed and what the us
 ## After init
 
 The work happens in the kit folder, not here. The kit's guide (its `CLAUDE.md`), its permissions
-and its camera safety guard load only for a session started in that folder. So when init is done,
-tell the user to start their agent there (`cd ~/caira-devkit && claude`, or open that folder in
-the app), and stop. Do not start camera work or feature work from this folder.
+and its camera safety guard load only for a session started in that folder. Init ends with a block
+that starts `Next: start a new Claude Code session in the kit folder`: end your answer with that
+block, word for word, as the last thing you say, so it is the one next step the user sees. If the
+app asks you for a recap or a next step, it is that one: a new session in `~/caira-devkit`. Then
+stop. Do not offer to go on from this session, do not run the kit's fixes from here, and do not
+start camera work or feature work from this folder; anything init left (`✗` lines) is done in the
+new session.
 
 ## Rules here
 
